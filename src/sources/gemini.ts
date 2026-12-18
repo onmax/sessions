@@ -624,7 +624,7 @@ export class GeminiSource implements Source {
 
   files(): Promise<SourceFile[]> {
     const paths = [...walkChatPaths(this.geminiDir)].map((file) => file.path);
-    return Promise.resolve(listedFiles(paths, sessionIdFromPath));
+    return listedFiles(paths, sessionIdFromPath);
   }
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {

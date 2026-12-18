@@ -372,7 +372,7 @@ export class OpenClawSource implements Source {
   }
 
   files(): Promise<SourceFile[]> {
-    return Promise.resolve(listedFiles([...walkJsonl(this.sessionsDirs)], sessionIdFromPath));
+    return listedFiles([...walkJsonl(this.sessionsDirs)], sessionIdFromPath);
   }
 
   /**

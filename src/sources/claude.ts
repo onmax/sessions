@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -17,7 +17,7 @@ import type {
   Usage,
 } from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
-import { listedFiles, fileName } from "./files.ts";
+import { listedFiles, fileName, walkedFiles } from "./files.ts";
 import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText, usageOf } from "./parsing.ts";
 import { type LineState, resumeLines, savedText } from "./resume.ts";
 
@@ -286,16 +286,10 @@ async function filesInDirectory(
   return files.filter((file) => kept.has(sessionIdFromPath(file.path)));
 }
 
-function* walkJsonl(dir: string, sessionId?: string): Generator<string> {
-  if (!existsSync(dir)) return;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      yield* walkJsonl(full, sessionId);
-    } else if (entry.name.endsWith(".jsonl")) {
-      if (!sessionId || sessionIdFromPath(entry.name) === sessionId) yield full;
-    }
-  }
+async function walkJsonl(dir: string, sessionId?: string): Promise<string[]> {
+  const transcripts = (await walkedFiles(dir)).filter((path) => path.endsWith(".jsonl"));
+  if (!sessionId) return transcripts;
+  return transcripts.filter((path) => sessionIdFromPath(path) === sessionId);
 }
 
 /**
@@ -447,8 +441,8 @@ export class ClaudeSource implements Source {
     });
   }
 
-  files(): Promise<SourceFile[]> {
-    return Promise.resolve(listedFiles([...walkJsonl(this.projectsDir)], sessionIdFromPath));
+  async files(): Promise<SourceFile[]> {
+    return listedFiles(await walkJsonl(this.projectsDir), sessionIdFromPath);
   }
 
   directory(path: string): Promise<string | undefined> {
@@ -457,7 +451,7 @@ export class ClaudeSource implements Source {
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {
     const files: SessionFile[] = [];
-    for (const path of walkJsonl(this.projectsDir, options?.sessionId || undefined)) {
+    for (const path of await walkJsonl(this.projectsDir, options?.sessionId || undefined)) {
       files.push({ path, mtime: statSync(path).mtimeMs });
     }
     files.sort((left, right) => left.mtime - right.mtime);

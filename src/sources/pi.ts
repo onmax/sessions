@@ -1,4 +1,4 @@
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -15,7 +15,7 @@ import type {
   SourceResumeOptions,
 } from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
-import { listedFiles, fileName } from "./files.ts";
+import { listedFiles, fileName, walkedFiles } from "./files.ts";
 import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText, usageOf } from "./parsing.ts";
 import { type LineState, resumeLines, savedText } from "./resume.ts";
 
@@ -295,13 +295,8 @@ function sessionRecords(onRecord: RecordHook, wanted: string | undefined): Recor
   };
 }
 
-function* walkJsonl(dir: string): Generator<string> {
-  if (!existsSync(dir)) return;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) yield* walkJsonl(full);
-    else if (entry.name.endsWith(".jsonl")) yield full;
-  }
+async function walkJsonl(dir: string): Promise<string[]> {
+  return (await walkedFiles(dir)).filter((path) => path.endsWith(".jsonl"));
 }
 
 type PiFamilySourceName = "pi" | "omp";
@@ -454,10 +449,10 @@ export class PiSource implements Source {
    * Pi can name a transcript after one id and head it with another, so when no named file holds
    * the wanted session, the remaining project files get their headers peeked before giving up.
    * @param wanted - Exact session id, or every transcript when omitted.
-   * @returns {SessionFile[]} Transcripts to read, oldest write first.
+   * @returns {Promise<SessionFile[]>} Transcripts to read, oldest write first.
    */
-  private sessionFiles(wanted?: string): SessionFile[] {
-    const paths = [...walkJsonl(this.sessionsDir)];
+  private async sessionFiles(wanted?: string): Promise<SessionFile[]> {
+    const paths = await walkJsonl(this.sessionsDir);
     const named = new Set(
       paths.filter((path) => selectedTranscript(this.sessionsDir, path, wanted)),
     );
@@ -474,8 +469,8 @@ export class PiSource implements Source {
    * A subagent run can head its file with an id of its own, so each file's header gets peeked.
    * @returns {Promise<SourceFile[]>} Transcripts, oldest write first.
    */
-  files(): Promise<SourceFile[]> {
-    return Promise.resolve(listedFiles([...walkJsonl(this.sessionsDir)], headerSession));
+  async files(): Promise<SourceFile[]> {
+    return listedFiles(await walkJsonl(this.sessionsDir), headerSession);
   }
 
   /**
@@ -500,7 +495,7 @@ export class PiSource implements Source {
       return known;
     };
     const active = activeFiles(
-      this.sessionFiles(wanted),
+      await this.sessionFiles(wanted),
       (file) => headerOf(file).sessionId,
       options?.activeSince,
     );

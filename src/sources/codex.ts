@@ -1,12 +1,4 @@
-import {
-  closeSync,
-  existsSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  readSync,
-  statSync,
-} from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -22,7 +14,7 @@ import type {
   SourceResumeOptions,
 } from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
-import { listedFiles, fileName } from "./files.ts";
+import { listedFiles, fileName, walkedFiles } from "./files.ts";
 import {
   isRecord,
   jsonlLines,
@@ -62,12 +54,13 @@ function extractSessionId(filename: string): string {
 /**
  * Codex zstd compresses cold rollouts and keeps the plain file when it reopens one.
  *
- * @param path - Directory entry to check.
- * @returns {boolean} Whether the entry is a rollout to read.
+ * @param path - Walked file to check.
+ * @param walked - Every file of the walk.
+ * @returns {boolean} Whether the file is a rollout to read.
  */
-function isRollout(path: string): boolean {
+function isRollout(path: string, walked: ReadonlySet<string>): boolean {
   if (path.endsWith(".jsonl")) return true;
-  return path.endsWith(".jsonl.zst") && !existsSync(path.slice(0, -".zst".length));
+  return path.endsWith(".jsonl.zst") && !walked.has(path.slice(0, -".zst".length));
 }
 
 /**
@@ -77,20 +70,20 @@ function isRollout(path: string): boolean {
  *
  * @param dir - Directory to walk recursively.
  * @param sessionId - Exact session filter.
- * @yields {Pick<SessionFile, "path" | "format">} Rollout files that can hold the session.
+ * @returns {Promise<Pick<SessionFile, "path" | "format">[]>} Rollout files that can hold the session.
  */
-function* walkSessions(
+async function walkSessions(
   dir: string,
   sessionId?: string,
-): Generator<Pick<SessionFile, "path" | "format">> {
-  if (!existsSync(dir)) return;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) yield* walkSessions(path, sessionId);
-    else if (isRollout(path)) {
-      if (!sessionId || extractSessionId(entry.name) === sessionId) yield { path, format: "jsonl" };
-    } else if (entry.name.endsWith(".json")) yield { path, format: "json" };
-  }
+): Promise<Pick<SessionFile, "path" | "format">[]> {
+  const paths = await walkedFiles(dir);
+  const walked = new Set(paths);
+  return paths.flatMap((path): Pick<SessionFile, "path" | "format">[] => {
+    if (isRollout(path, walked)) {
+      return !sessionId || sessionIdFromPath(path) === sessionId ? [{ path, format: "jsonl" }] : [];
+    }
+    return path.endsWith(".json") ? [{ path, format: "json" }] : [];
+  });
 }
 
 function textBlocks(content: unknown): Block[] {
@@ -907,7 +900,7 @@ export class CodexSource implements Source {
   private async rollouts(options?: SourceReadOptions): Promise<SessionFile[]> {
     const files: SessionFile[] = [];
     for (const dir of this.sessionsDirs) {
-      for (const file of walkSessions(dir, options?.sessionId || undefined)) {
+      for (const file of await walkSessions(dir, options?.sessionId || undefined)) {
         files.push({ ...file, mtime: statSync(file.path).mtimeMs });
       }
     }
@@ -920,12 +913,14 @@ export class CodexSource implements Source {
    * A legacy JSON rollout keeps its id inside, so only those files get peeked.
    * @returns {Promise<SourceFile[]>} Rollouts from every directory, oldest write first.
    */
-  files(): Promise<SourceFile[]> {
-    const walked = this.sessionsDirs.flatMap((dir) => [...walkSessions(dir)]);
-    const formats = new Map(walked.map((file) => [file.path, file.format]));
+  async files(): Promise<SourceFile[]> {
+    const formats = new Map<string, SessionFile["format"]>();
+    for (const dir of this.sessionsDirs) {
+      for (const file of await walkSessions(dir)) formats.set(file.path, file.format);
+    }
     const sessionOf = (path: string): string =>
       formats.get(path) === "json" ? legacySessionId(path) : sessionIdFromPath(path);
-    return Promise.resolve(listedFiles([...formats.keys()], sessionOf));
+    return listedFiles([...formats.keys()], sessionOf);
   }
 
   /**
